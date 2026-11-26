@@ -68,7 +68,10 @@ WHERE status IN ('PENDING', 'UNDER_REVIEW') AND target_type = $1::report_target
 
 	qAdminRemoveVideo   = `UPDATE videos SET moderation_status = 'REMOVED', updated_at = now() WHERE id = $1::uuid AND moderation_status <> 'REMOVED'`
 	qAdminRestrictVideo = `UPDATE videos SET moderation_status = 'RESTRICTED', updated_at = now() WHERE id = $1::uuid AND moderation_status = 'OK'`
-	qAdminRestoreVideo  = `UPDATE videos SET moderation_status = 'OK', updated_at = now() WHERE id = $1::uuid AND moderation_status <> 'OK'`
+	// A removal that came from the hash blocklist is not undone by a restore: the database trigger only fires when the hash
+	// is written, so without this guard "restore" would put a blocked file back online. Unblock the hash first (audited).
+	qAdminRestoreVideo = `UPDATE videos SET moderation_status = 'OK', updated_at = now() WHERE id = $1::uuid AND moderation_status <> 'OK'
+  AND NOT EXISTS (SELECT 1 FROM blocked_hashes h WHERE h.sha256 = videos.content_sha256)`
 	qAdminRemoveComment = `UPDATE comments SET status = 'DELETED', deleted_at = now(), updated_at = now() WHERE id = $1::uuid AND status <> 'DELETED'`
 	qAdminSetUserStatus = `UPDATE users SET status = $2::user_status, updated_at = now() WHERE id = $1::uuid AND deleted_at IS NULL AND status = ANY($3::user_status[])`
 	qAdminRevoke        = `UPDATE sessions SET revoked_at = now() WHERE user_id = $1::uuid AND revoked_at IS NULL`

@@ -49,7 +49,7 @@ export default function () {
     const r = http.get(`${API}/videos`, { tags: { name: "GET /videos" } });
     check(r, { "feed 200": (x) => x.status === 200 });
     try { ids = (r.json("items") || []).map((v) => v.id); } catch (_) {}
-    check(http.get(`${API}/videos/trending`, { tags: { name: "GET /videos/trending" } }), { "trending 200": (x) => x.status === 200 });
+    check(http.get(`${API}/trending`, { tags: { name: "GET /trending" } }), { "trending 200": (x) => x.status === 200 });
   });
 
   group("search", () => {

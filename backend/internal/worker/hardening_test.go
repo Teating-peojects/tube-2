@@ -207,21 +207,7 @@ func TestTruncatedAndDamagedMediaIsRefusedAtProbeTime(t *testing.T) {
 		t.Fatalf("remux: %v %s", err, out)
 	}
 	mkv, _ := os.ReadFile(mkvPath)
-	var moov, mdat int // box layout: find mdat for the "no index" file
-	for off := 0; off+8 <= len(mp4); {
-		sz := int(uint32(mp4[off])<<24 | uint32(mp4[off+1])<<16 | uint32(mp4[off+2])<<8 | uint32(mp4[off+3]))
-		switch string(mp4[off+4 : off+8]) {
-		case "moov":
-			moov = off
-		case "mdat":
-			mdat = off
-		}
-		if sz < 8 {
-			break
-		}
-		off += sz
-	}
-	_ = moov
+	noIndex := dropBox(t, mp4, "moov") // the same file without its index, wherever ffmpeg put it (front or end)
 	good := map[string]struct {
 		data []byte
 		ext  string
@@ -239,7 +225,7 @@ func TestTruncatedAndDamagedMediaIsRefusedAtProbeTime(t *testing.T) {
 	}{
 		"index in front, media data cut": {mp4[:len(mp4)/3], ".mp4"},
 		"only the last 40 bytes missing": {mp4[:len(mp4)-40], ".mp4"},
-		"no index at all":                {append(append([]byte{}, mp4[:32]...), mp4[mdat:]...), ".mp4"},
+		"no index at all":                {noIndex, ".mp4"},
 		"mkv cut to a third":             {mkv[:len(mkv)/3], ".mkv"},
 		"header followed by garbage":     {append([]byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"), bytes.Repeat([]byte{0xde, 0xad, 0xbe, 0xef}, 900)...), ".mp4"},
 		"empty":                          {nil, ".mp4"},
@@ -351,5 +337,54 @@ func TestTheLocalOriginalHasNoExtensionAndPrivatePermissions(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(filepath.Dir(path)); len(ents) != 1 {
 		t.Fatalf("a partial download file was left behind: %d entries", len(ents))
+	}
+}
+
+// dropBox returns an MP4 without its top-level boxes of the given type. ffmpeg writes the index (moov) in front of the
+// media data or behind it depending on the build and the options, so a fixture must not assume where it is. The
+// result must really be smaller, or the fixture would silently test nothing (it did, in CI, when moov was last).
+func dropBox(t *testing.T, mp4 []byte, typ string) []byte {
+	t.Helper()
+	var out []byte
+	dropped := 0
+	for off := 0; off+8 <= len(mp4); {
+		size := int(uint32(mp4[off])<<24 | uint32(mp4[off+1])<<16 | uint32(mp4[off+2])<<8 | uint32(mp4[off+3]))
+		if size < 8 || off+size > len(mp4) {
+			t.Fatalf("fixture is not a clean sequence of boxes at offset %d (size %d of %d)", off, size, len(mp4))
+		}
+		if string(mp4[off+4:off+8]) == typ {
+			dropped += size
+		} else {
+			out = append(out, mp4[off:off+size]...)
+		}
+		off += size
+	}
+	if dropped == 0 || len(out) != len(mp4)-dropped {
+		t.Fatalf("no %q box found to drop", typ)
+	}
+	return out
+}
+
+func TestDropBoxWorksForAnyBoxOrder(t *testing.T) {
+	box := func(typ string, payload int) []byte {
+		b := make([]byte, 8+payload)
+		n := 8 + payload
+		b[0], b[1], b[2], b[3] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)
+		copy(b[4:], typ)
+		return b
+	}
+	for name, order := range map[string][]string{
+		"index in front": {"ftyp", "moov", "free", "mdat"},
+		"index last":     {"ftyp", "mdat", "moov"},
+		"index between":  {"ftyp", "mdat", "moov", "free"},
+	} {
+		var f []byte
+		for _, typ := range order {
+			f = append(f, box(typ, 20)...)
+		}
+		got := dropBox(t, f, "moov")
+		if len(got) != len(f)-28 || bytes.Contains(got, []byte("moov")) || !bytes.Contains(got, []byte("mdat")) {
+			t.Errorf("%s: dropped wrongly (%d of %d bytes)", name, len(got), len(f))
+		}
 	}
 }

@@ -378,6 +378,12 @@ func TestTrendingRanksByRecentActivityNotTotalViews(t *testing.T) {
 	e.video(vopt{n: 2, creator: 1, title: "rising", published: "now() - interval '2 days'", views: 800})
 	e.video(vopt{n: 3, creator: 1, title: "quiet", published: "now() - interval '2 days'", views: 900})
 	e.exec(`INSERT INTO video_views (video_id, session_id, created_at) SELECT $1::uuid, gen_random_uuid(), now() - (g * interval '10 minutes') FROM generate_series(1, 60) g`, vid(2))
+	// video_views is partitioned by month and the migration creates partitions from the CURRENT month on, so a row that is
+	// 30 hours old has no partition during the first 30 hours of a month (this test failed every month on the 1st and 2nd).
+	// Make sure the previous month exists, as a monthly maintenance run would have left it.
+	e.exec(`DO $$ DECLARE s timestamptz := date_trunc('month', now() - interval '1 month');
+BEGIN EXECUTE format('CREATE TABLE IF NOT EXISTS %I PARTITION OF video_views FOR VALUES FROM (%L) TO (%L)',
+  to_char(s, '"video_views_y"YYYY"m"MM'), s, date_trunc('month', now())); END $$`)
 	e.exec(`INSERT INTO video_views (video_id, session_id, created_at) SELECT $1::uuid, gen_random_uuid(), now() - interval '30 hours' FROM generate_series(1, 3) g`, vid(2))
 
 	_, m, _ := e.get("/api/v1/trending?tab=now")
